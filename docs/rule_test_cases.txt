@@ -1,0 +1,491 @@
+================================================================================
+PROGRESSION ENGINE — RULE TEST CASES
+Input → Expected Output Reference
+================================================================================
+
+Each rule is a progression algorithm that looks at a user's workout history and
+decides whether to increase weight, hold weight, or reduce weight for their next
+session. All rules take the same inputs (exercise history) and produce a
+Recommendation with a trigger condition, recommended weight, and confidence score.
+
+--------------------------------------------------------------------------------
+BACKGROUND: KEY TERMS
+--------------------------------------------------------------------------------
+
+Session     : A single workout. Contains one or more sets.
+Set         : One bout of reps at a given weight. May include RPE.
+RPE         : Rate of Perceived Exertion (1–10). 10 = max effort, nothing left.
+              RPE 8 means "I had roughly 2 reps left in the tank."
+RIR         : Reps In Reserve. Inverse of RPE. RIR 2 ≈ RPE 8.
+1RM         : One-rep max. The most weight you can lift for a single rep.
+e1RM        : Estimated 1RM using the Epley formula: weight × (1 + reps / 30)
+Volume      : Total work done in a session = sum of (weight × reps) across sets.
+Trigger     : The named reason the engine gave a recommendation.
+Confidence  : 0.0–1.0. How certain the engine is in its recommendation.
+
+History is always passed oldest → newest. Rules look at the most recent sessions.
+
+================================================================================
+RULE 1: LINEAR PROGRESSION
+================================================================================
+
+"Add weight every session as long as you complete all prescribed sets and reps.
+ If you fail two sessions in a row, hold the weight."
+
+Config defaults: weight_increment=5 lbs, required_sets=3, required_reps=5
+
+--------------------------------------------------------------------------------
+EXERCISE EXAMPLE: Squat
+--------------------------------------------------------------------------------
+
+CASE 1 — All sets completed → Increase weight
+  Input  : 1 session — 3 sets × 5 reps @ 100 lbs
+  Output : Recommend 105 lbs
+           Trigger    : all_sets_completed
+           Confidence : 0.95
+
+CASE 2 — Sets incomplete → Hold weight
+  Input  : 1 session — 3 sets × 3 reps @ 100 lbs  (needed 5 reps, only got 3)
+  Output : Stay at 100 lbs
+           Trigger    : incomplete_sets
+           Confidence : 0.85
+
+CASE 3 — Two consecutive failures → Hold weight
+  Input  : Session 1 (7 days ago) — 3 sets × 3 reps @ 100 lbs  [failed]
+           Session 2 (today)      — 3 sets × 3 reps @ 100 lbs  [failed]
+  Output : Stay at 100 lbs
+           Trigger    : consecutive_failures
+           Confidence : 0.90
+
+CASE 4 — One failure then success → Increase weight
+  Input  : Session 1 (7 days ago) — 3 sets × 3 reps @ 100 lbs  [failed]
+           Session 2 (today)      — 3 sets × 5 reps @ 100 lbs  [completed]
+  Output : Recommend 105 lbs
+           Trigger    : all_sets_completed
+           Confidence : 0.95
+  Note   : A single failure does not block progression. Two in a row does.
+
+CASE 5 — No history
+  Input  : Empty history []
+  Output : No recommendation (first session prompt)
+           Trigger    : no_history
+           Confidence : 0.0
+
+--------------------------------------------------------------------------------
+EXERCISE EXAMPLE: Bench Press (custom increment)
+  Config : weight_increment=2.5 lbs, required_sets=3, required_reps=8
+--------------------------------------------------------------------------------
+
+CASE 6 — All sets completed with custom config
+  Input  : 1 session — 3 sets × 8 reps @ 135 lbs
+  Output : Recommend 137.5 lbs
+           Trigger    : all_sets_completed
+
+CASE 7 — Short of required reps
+  Input  : 1 session — 3 sets × 6 reps @ 135 lbs  (needed 8)
+  Output : Stay at 135 lbs
+           Trigger    : incomplete_sets
+
+
+================================================================================
+RULE 2: DOUBLE PROGRESSION
+================================================================================
+
+"Work within a rep range. Increase reps first, then weight once all sets hit the
+ top of the range. If you can't hit the minimum reps two sessions in a row,
+ reduce weight."
+
+Config defaults: min_reps=8, max_reps=12, weight_increment=5 lbs
+
+--------------------------------------------------------------------------------
+EXERCISE EXAMPLE: Dumbbell Row
+--------------------------------------------------------------------------------
+
+CASE 1 — All sets at max reps → Increase weight, reset to min reps
+  Input  : 1 session — 3 sets × 12 reps @ 100 lbs  (hit max_reps=12)
+  Output : Recommend 105 lbs, target 8 reps next session
+           Trigger    : max_reps_reached
+           Confidence : 0.95
+
+CASE 2 — Within rep range → Hold weight, keep adding reps
+  Input  : 1 session — 3 sets × 10 reps @ 100 lbs  (between 8 and 12)
+  Output : Stay at 100 lbs, aim for 12 reps
+           Trigger    : within_rep_range
+           Confidence : 0.90
+
+CASE 3 — Below min reps (single session) → Hold weight
+  Input  : 1 session — 3 sets × 6 reps @ 100 lbs  (below min_reps=8)
+  Output : Stay at 100 lbs, focus on hitting 8 reps
+           Trigger    : below_min_reps
+           Confidence : 0.75
+
+CASE 4 — Two consecutive sessions below min reps → Reduce weight
+  Input  : Session 1 (7 days ago) — 3 sets × 6 reps @ 100 lbs  [below min]
+           Session 2 (today)      — 3 sets × 6 reps @ 100 lbs  [below min]
+  Output : Reduce to 95 lbs
+           Trigger    : consecutive_min_rep_failures
+           Confidence : 0.90
+
+CASE 5 — Invalid config (max_reps <= min_reps)
+  Input  : DoubleProgressionRule(min_reps=12, max_reps=8)
+  Output : ValueError raised at construction — config rejected before any history
+           is evaluated.
+
+CASE 6 — No history
+  Input  : Empty history []
+  Output : No recommendation
+           Trigger    : no_history
+           Confidence : 0.0
+
+--------------------------------------------------------------------------------
+EXERCISE EXAMPLE: Leg Press (wider rep range)
+  Config : min_reps=10, max_reps=20, weight_increment=10 lbs
+--------------------------------------------------------------------------------
+
+CASE 7 — All sets at max reps with custom range
+  Input  : 1 session — 3 sets × 20 reps @ 200 lbs
+  Output : Recommend 210 lbs, target 10 reps next session
+           Trigger    : max_reps_reached
+
+CASE 8 — Midpoint of rep range
+  Input  : 1 session — 3 sets × 15 reps @ 200 lbs
+  Output : Stay at 200 lbs, aim for 20 reps
+           Trigger    : within_rep_range
+
+
+================================================================================
+RULE 3: RPE-BASED AUTOREGULATION
+================================================================================
+
+"Adjust weight based on how hard sets feel (RPE). Averages RPE across the most
+ recent N sessions and compares to a target. If too easy, increase weight. If too
+ hard, hold. If far too hard, reduce. If any set in the window is missing RPE, no
+ recommendation can be made."
+
+Config defaults: target_rpe=8.0, weight_increment=5 lbs, session_window=3,
+                 required_sets=1, required_reps=5, backoff_sets=0,
+                 backoff_reps=required_reps, equipment_increment=5 lbs,
+                 max_increase_multiplier=2, max_increase_percent=5,
+                 reduction_percent=5, drift_threshold=1.0, reduce_threshold=1.5,
+                 min_sessions_to_reduce=2
+
+Prescribed work (used by RPE-based and step loading):
+  Working sets  — sets at the session's top weight. At least required_sets are needed and
+                  every one logged must reach required_reps.
+  Back-off sets — lighter sets after the first working set. At least backoff_sets are
+                  needed and every one logged must reach backoff_reps.
+  Warm-up sets  — lighter sets before the first working set. Ignored.
+
+Unless noted, the sessions below completed the prescribed work.
+
+RPE drift = average working-set RPE over window − target RPE
+  Negative drift = sets feel easier than target  → candidate for increase
+  Positive drift = sets feel harder than target  → hold or back off
+
+Thresholds (inclusive):
+  drift <= -1.0  → increase
+  drift >= +1.0  → hold
+  drift >= +1.5  → reduce by 5% (needs 2+ sessions, or session_window=1)
+Weight only changes if the latest session is also at least 1.0 off target. This stops
+older sessions at a previous weight from forcing a second change.
+Weight is never reduced to zero or below.
+
+Size of an increase:
+  points below target × weight_increment, limited to the lesser of 2 × weight_increment
+  and 5% of the current weight, then rounded DOWN to equipment_increment.
+  If nothing fits, hold with trigger no_increment_fits.
+  "Points below target" is the smaller of the window average and the latest session.
+Size of a reduction:
+  5% of the current weight, rounded to the nearest equipment_increment (ties go lighter,
+  minimum one equipment increment).
+
+Missed prescribed work in the latest session blocks an increase, however low the RPE.
+It does not block a reduction.
+Confidence scales with drift magnitude: min(0.95, 0.6 + abs(drift) × 0.1)
+
+--------------------------------------------------------------------------------
+EXERCISE EXAMPLE: Deadlift
+--------------------------------------------------------------------------------
+
+CASE 1 — RPE well below target → Increase weight
+  Input  : Session 1 (14 days ago) — RPE 6.5 @ 225 lbs
+           Session 2 (7 days ago)  — RPE 6.5 @ 225 lbs
+           Session 3 (today)       — RPE 6.5 @ 225 lbs
+           avg RPE = 6.5, drift = 6.5 − 8.0 = −1.5
+  Output : Recommend 230 lbs  (1.5 points × 5 lbs = 7.5, rounds down to +5)
+           Trigger    : rpe_below_target
+           Confidence : min(0.95, 0.6 + 1.5 × 0.1) = 0.75
+
+CASE 2 — RPE well above target → Reduce weight
+  Input  : Session 1 (14 days ago) — RPE 9.5 @ 225 lbs
+           Session 2 (7 days ago)  — RPE 9.5 @ 225 lbs
+           Session 3 (today)       — RPE 9.5 @ 225 lbs
+           avg RPE = 9.5, drift = +1.5
+  Output : Reduce to 215 lbs  (5% = 11.25, nearest step is 10)
+           Trigger    : rpe_far_above_target
+           Confidence : 0.75
+
+CASE 3 — RPE on target → Hold weight
+  Input  : 3 sessions — RPE 8.0 @ 225 lbs
+           drift = 0.0
+  Output : Stay at 225 lbs
+           Trigger    : rpe_on_target
+           Confidence : 0.85 (fixed)
+
+CASE 4 — RPE missing on any set → No recommendation
+  Input  : 1 session — RPE not logged on at least one set
+  Output : No recommendation (prompt user to log RPE)
+           Trigger    : missing_rpe_data
+           Confidence : 0.0
+
+--------------------------------------------------------------------------------
+BOUNDARY CASES — exactly at the ±1.0 threshold
+--------------------------------------------------------------------------------
+
+CASE 5 — Drift exactly −1.0 → triggers increase (boundary is inclusive)
+  Input  : 3 sessions — RPE 7.0 @ 100 lbs  (target 8.0, drift = −1.0)
+  Output : Recommend 105 lbs
+           Trigger    : rpe_below_target
+
+CASE 6 — Drift exactly +1.0 → triggers hold (boundary is inclusive)
+  Input  : 3 sessions — RPE 9.0 @ 100 lbs  (target 8.0, drift = +1.0)
+  Output : Stay at 100 lbs
+           Trigger    : rpe_above_target
+
+CASE 7 — Drift = −0.9 → within threshold → on target
+  Input  : 3 sessions — RPE 7.1 @ 100 lbs  (drift = −0.9, within ±1.0)
+  Output : Stay at 100 lbs
+           Trigger    : rpe_on_target
+
+--------------------------------------------------------------------------------
+EXERCISE EXAMPLE: Overhead Press (lower target RPE)
+  Config : target_rpe=7.0, session_window=3, weight_increment=2.5 lbs,
+           equipment_increment=2.5 lbs
+--------------------------------------------------------------------------------
+
+CASE 8 — RPE on target for this exercise
+  Input  : 3 sessions — RPE 7.0 @ 95 lbs
+  Output : Stay at 95 lbs
+           Trigger    : rpe_on_target
+
+CASE 9 — Feeling easier than target
+  Input  : 3 sessions — RPE 5.5 @ 95 lbs  (drift = −1.5)
+  Output : Recommend 97.5 lbs  (1.5 points × 2.5 lbs = 3.75, rounds down to 2.5)
+           Trigger    : rpe_below_target
+
+--------------------------------------------------------------------------------
+LATEST SESSION DISAGREES WITH THE AVERAGE  (default config)
+--------------------------------------------------------------------------------
+
+CASE 10 — Weight already raised, latest session on target → Hold
+  Input  : RPE 6.5 @ 100, RPE 6.5 @ 100, RPE 8.0 @ 105  (avg 7.0, drift = −1.0)
+  Output : Stay at 105 lbs
+           Trigger    : rpe_below_target_not_confirmed
+           Confidence : 0.75
+
+CASE 11 — Weight already cut, latest session recovering → Hold
+  Input  : RPE 10 @ 100, RPE 10 @ 100, RPE 8.5 @ 95  (avg 9.5, drift = +1.5)
+  Output : Stay at 95 lbs
+           Trigger    : rpe_above_target
+
+CASE 12 — Felt easy but missed reps → Hold
+  Input  : 3 sessions — 3 sets × 3 reps, RPE 6.0 @ 100 lbs  (needed 5 reps)
+  Output : Stay at 100 lbs
+           Trigger    : incomplete_sets
+           Confidence : 0.85
+
+CASE 13 — Felt easy but no equipment jump fits the cap → Hold
+  Input  : 3 sessions — RPE 6.0 @ 95 lbs
+           cap = lesser of 10 and 5% of 95 = 4.75, smallest jump = 5
+  Output : Stay at 95 lbs
+           Trigger    : no_increment_fits
+           Confidence : 0.85
+
+CASE 14 — One top set plus completed back-off sets → Increase
+  Input  : 1 session — 135×3 (warm-up), 200×5 @ RPE 7, 160×5, 160×5
+  Output : Recommend 205 lbs
+           Trigger    : rpe_below_target
+
+
+================================================================================
+RULE 4: STEP LOADING
+================================================================================
+
+"Hold the same weight for a fixed number of sessions before increasing. The
+ counter only increments when the session weight matches the current weight and the
+ prescribed work was completed. A weight change or a missed
+ session resets the counter."
+
+Config defaults: hold_sessions=3, weight_increment=5 lbs, required_sets=1,
+                 required_reps=5, backoff_sets=0, backoff_reps=required_reps
+
+"Prescribed work" is defined under Rule 3.
+
+Unless noted, the sessions below completed the prescribed work.
+
+--------------------------------------------------------------------------------
+EXERCISE EXAMPLE: Front Squat
+--------------------------------------------------------------------------------
+
+CASE 1 — Hold period complete → Increase weight
+  Input  : Session 1 (14 days ago) — @ 135 lbs  consecutive_count=1
+           Session 2 (7 days ago)  — @ 135 lbs  consecutive_count=2
+           Session 3 (today)       — @ 135 lbs  consecutive_count=3  ← threshold
+  Output : Recommend 140 lbs
+           Trigger    : hold_period_complete
+           Confidence : 0.95
+
+CASE 2 — Still within hold period
+  Input  : Session 1 (7 days ago) — @ 135 lbs  consecutive_count=1
+           Session 2 (today)      — @ 135 lbs  consecutive_count=2
+  Output : Stay at 135 lbs (1 session remaining)
+           Trigger    : within_hold_period
+           sessions_remaining = 1
+           Confidence : 0.95
+
+CASE 3 — Weight change resets the counter
+  Input  : Session 1 (21 days ago) — @ 130 lbs
+           Session 2 (14 days ago) — @ 130 lbs
+           Session 3 (7 days ago)  — @ 130 lbs  ← would have triggered at 130
+           Session 4 (today)       — @ 135 lbs  ← weight changed, counter resets
+  Output : Stay at 135 lbs (consecutive_count=1, 2 sessions remaining)
+           Trigger    : within_hold_period
+  Note   : The 3 sessions at 130 are ignored once weight changes. Only sessions
+           at the *current* weight count.
+
+CASE 4 — No history
+  Input  : Empty history []
+  Output : No recommendation
+           Trigger    : no_history
+           Confidence : 0.0
+
+--------------------------------------------------------------------------------
+EXERCISE EXAMPLE: Romanian Deadlift (longer hold period)
+  Config : hold_sessions=5, weight_increment=10 lbs
+--------------------------------------------------------------------------------
+
+CASE 5 — Partway through a longer hold
+  Input  : 3 sessions @ 185 lbs
+           consecutive_count=3, hold_sessions=5
+  Output : Stay at 185 lbs (2 sessions remaining)
+           Trigger    : within_hold_period
+           sessions_remaining = 2
+
+CASE 6 — Hold period complete with longer config
+  Input  : 5 sessions @ 185 lbs
+  Output : Recommend 195 lbs
+           Trigger    : hold_period_complete
+
+CASE 7 — Missed reps extend the hold period  (default config)
+  Input  : 3 sessions — 3 sets × 1 rep @ 100 lbs  (needed 5 reps)
+  Output : Stay at 100 lbs (consecutive_count=0, 3 sessions remaining)
+           Trigger    : hold_period_extended
+           Confidence : 0.90
+
+
+================================================================================
+STATISTICAL ANALYZER — TREND DETECTION
+================================================================================
+
+The StatisticalAnalyzer is not a progression rule. It runs after the rule has
+made its decision and enriches the recommendation with trend context. This trend
+data is included in structured_reasoning and used by Claude to generate a more
+informative coaching explanation.
+
+--------------------------------------------------------------------------------
+TREND CLASSIFICATION
+--------------------------------------------------------------------------------
+
+Uses linear regression (scipy) over the last 6 sessions.
+x = date (as integer day number), y = metric value
+
+  p < 0.05 AND slope > 0  →  "progressing"  (statistically significant upward)
+  p < 0.05 AND slope < 0  →  "regressing"   (statistically significant downward)
+  p ≥ 0.05                →  "stalling"     (noisy or flat, no clear direction)
+
+Requires at least 3 sessions to compute. Returns None otherwise.
+
+CASE 1 — Clear upward trend
+  Input  : 6 sessions — 100, 105, 110, 115, 120, 125 lbs (one per week)
+  Output : classification = "progressing"
+
+CASE 2 — Flat (same weight every session)
+  Input  : 6 sessions — all @ 100 lbs
+  Output : classification = "stalling"
+           detect_stall() → True
+
+CASE 3 — Clear downward trend
+  Input  : 6 sessions — 130, 125, 120, 115, 110, 105 lbs
+  Output : classification = "regressing"
+
+CASE 4 — Insufficient data
+  Input  : 1 session
+  Output : None (cannot compute trend)
+           detect_stall() → False
+
+--------------------------------------------------------------------------------
+EPLEY 1RM FORMULA
+--------------------------------------------------------------------------------
+
+  e1RM = weight × (1 + reps / 30)
+  At reps=1: returns weight exactly (no formula applied)
+
+  Example: 225 lbs × 5 reps → 225 × (1 + 5/30) = 262.5 lbs
+
+best_estimated_1rm picks the set with the highest e1RM — not necessarily the
+heaviest set. A lighter set performed for more reps can produce a higher estimate.
+
+  Example: Set 1 — 100 lbs × 10 reps → e1RM = 133.3
+           Set 2 — 120 lbs × 3 reps  → e1RM = 132.0
+  Result  : best_estimated_1rm = 133.3  (Set 1 wins despite lower weight)
+
+--------------------------------------------------------------------------------
+FATIGUE INDICATORS
+--------------------------------------------------------------------------------
+
+compute_fatigue_indicators() compares RPE in the first half of a training block
+vs the second half.
+
+  rpe_drift = avg_rpe(second half) − avg_rpe(first half)
+  Positive drift = getting harder over time (possible fatigue accumulation)
+  Negative drift = getting easier over time (possible adaptation/deload recovery)
+  None           = no RPE data logged
+
+  volume_trend   = classification from calculate_trend() on volume metric
+  total_sessions = count of sessions in history
+
+
+================================================================================
+PROGRESSION ENGINE — ORCHESTRATION
+================================================================================
+
+The ProgressionEngine ties everything together. It receives a rule config dict,
+instantiates the correct rule, runs it against the history, then enriches the
+result with trend data.
+
+CASE 1 — Dispatches to correct rule from config
+  Input  : rule_config = {"rule_name": "linear", "weight_increment": 5.0, ...}
+  Output : Recommendation with rule_name = "linear"
+
+CASE 2 — Forwards custom parameters to rule
+  Input  : rule_config = {"rule_name": "linear", "weight_increment": 10.0, ...}
+           history = [1 session — 3×5 @ 100 lbs]
+  Output : recommended_weight = 110.0  (not 105.0 — custom increment applied)
+
+CASE 3 — Enriches with trend when history is long enough
+  Input  : 6 sessions with clear upward weight progression
+  Output : structured_reasoning.extra["trend"] contains:
+             classification, slope, p_value
+
+CASE 4 — No trend enrichment with short history
+  Input  : 2 sessions
+  Output : structured_reasoning.extra has no "trend" key
+
+CASE 5 — Unknown rule name raises error
+  Input  : rule_config = {"rule_name": "nonexistent"}
+  Output : ValueError: "Unknown rule: 'nonexistent'. Must be one of [...]"
+
+
+================================================================================
+END OF DOCUMENT
+================================================================================
